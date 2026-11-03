@@ -26,9 +26,9 @@ import {
 import { buildAuthHeaders, getMachineId } from "../cosy.js";
 import { getGatewayCosyVersion } from "../cosy-version.js";
 import { applyQoderCredits } from "../credits.js";
-import { rememberChatBaseUrl, rotateChatEndpoint } from "../endpoints.js";
+import { getAccountChatBaseUrl, rememberChatBaseUrl, rotateChatEndpoint } from "../endpoints.js";
 import { ENTERPRISE_PROVIDER_ID } from "../enterprise/models.js";
-import { getQoderChatBaseUrl, getQoderChatURL, getQoderRegionConfig, type QoderMode } from "../region.js";
+import { getQoderChatURL, getQoderRegionConfig, type QoderMode } from "../region.js";
 import { qoderEncodeBody } from "./encoding.js";
 import { QUEUE_MAX_WAIT_MS, waitForQueueSlot } from "./queue.js";
 import { SseLineDecoder } from "./sse.js";
@@ -840,7 +840,8 @@ export function streamQoder(
         },
       };
 
-      let chatBase = getQoderChatBaseUrl(providerMode);
+      const endpointCredentials = { userID, authToken: accessToken, name, email, machineID };
+      let chatBase = getAccountChatBaseUrl(providerMode, endpointCredentials);
       let chatURL = getQoderChatURL(providerMode, chatBase);
       // The finish telemetry replays the business block's begin time and name.
       const businessBlock = reqBody.business as { begin_at: number; name: string };
@@ -1507,7 +1508,7 @@ export function streamQoder(
           if (switchedChatEndpoint) {
             // Only persist a node that actually served a request; a node that
             // failed again during rotation is never written.
-            rememberChatBaseUrl(providerMode, chatBase);
+            rememberChatBaseUrl(providerMode, endpointCredentials, chatBase);
           }
           return;
         } catch (e) {
@@ -1542,6 +1543,7 @@ export function streamQoder(
             }
           }
           if (e instanceof QoderDailyChatLimitError) {
+            options?.signal?.throwIfAborted();
             if (!e.sawModelOutput && chatEndpointSwitches < MAX_CHAT_ENDPOINT_SWITCHES) {
               const nextBase = await withRequestTimeout(caller, recoveryTimeoutMs, (signal, arm) => {
                 arm("chat endpoint discovery");
@@ -1549,6 +1551,7 @@ export function streamQoder(
                   providerMode,
                   { userID, authToken: accessToken, name, email, machineID },
                   attemptedChatBases,
+                  chatBase,
                   signal,
                 );
               }).catch(() => {

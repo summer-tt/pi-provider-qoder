@@ -21,3 +21,7 @@ mkdirSync(join(home, ".pi", "agent"), { recursive: true });
 // telemetry.test.ts (and the one stream integration test) opt back in by
 // deleting this variable for the duration of the test.
 process.env.QODER_DISABLE_TELEMETRY = "1";
+// Every network operation must be supplied by the test itself.
+globalThis.fetch = (() => {
+  throw new Error("Unexpected network request in offline tests");
+}) as typeof fetch;
