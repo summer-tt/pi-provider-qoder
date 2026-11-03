@@ -154,10 +154,11 @@ export async function autoLoginQoderFromEnvironment(providerID: string, mode: Qo
  * Note: the auth.json path/shape is a pi internal convention, not a public API.
  * This is best-effort and falls back to null so callers can use placeholders.
  */
-export function getCachedCredentials(_accessToken: string, providerID = "qoder"): QoderSession | null {
+export function getCachedCredentials(accessToken: string, providerID = "qoder"): QoderSession | null {
   const auth = readAuthFileCached();
   if (!auth) return null;
   const creds = (auth[providerID] || (providerID === "qoder" ? auth.qoder : null)) as QoderSession | null;
+  if (accessToken && creds?.access !== accessToken) return null;
   if (creds?.userID || creds?.access) {
     const session = normalizeSession(creds as OAuthCredentials);
     if (session.access && session.userID) {
