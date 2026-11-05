@@ -849,6 +849,10 @@ export function streamQoder(
       const businessName = businessBlock.name;
       const attemptedChatBases = new Set<string>();
       let switchedChatEndpoint = false;
+      // Terminal error paths inside runAttempt (lost payload, degenerate DSML
+      // turn) resolve instead of throwing; only a completed `done` attempt may
+      // persist the rotated node, or a node that failed the turn gets cached.
+      let attemptSucceeded = false;
       let chatEndpointSwitches = 0;
       const modelSource = modelConfig.source || "system";
 
@@ -1468,6 +1472,7 @@ export function streamQoder(
             stream.push({ type: "toolcall_end", contentIndex: state.contentIndex, toolCall: block, partial: output });
           }
         }
+        attemptSucceeded = true;
         stream.push({
           type: "done",
           reason: output.stopReason as Extract<AssistantMessage["stopReason"], "stop" | "length" | "toolUse">,
@@ -1505,7 +1510,7 @@ export function streamQoder(
         try {
           await withRequestTimeout(caller, timeoutMs, runAttempt);
           finishReport(options?.signal?.aborted ? "abort" : "complete");
-          if (switchedChatEndpoint) {
+          if (switchedChatEndpoint && attemptSucceeded) {
             // Only persist a node that actually served a request; a node that
             // failed again during rotation is never written.
             rememberChatBaseUrl(providerMode, endpointCredentials, chatBase);
