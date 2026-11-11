@@ -30,7 +30,8 @@
     "prepare": "npm run build",
     "prepublishOnly": "npm run check && node scripts/sync-marketplace-version.mjs --check && npm run build",
     "demo:credits": "tsx scripts/demo-credit-footer.ts",
-    "release:sync-marketplace": "node scripts/sync-marketplace-version.mjs"
+    "release:sync-marketplace": "node scripts/sync-marketplace-version.mjs",
+    "test:sdk-matrix": "node scripts/sdk-matrix.mjs"
   },
   "pi": {
     "extensions": [
