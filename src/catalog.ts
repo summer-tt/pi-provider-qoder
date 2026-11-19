@@ -842,6 +842,7 @@ export async function updateQoderModelsCache(
   name: string,
   email: string,
   mode: QoderMode,
+  signal?: AbortSignal,
 ): Promise<void> {
   const modelListURL = getQoderModelListURL(mode);
   try {
@@ -852,6 +853,7 @@ export async function updateQoderModelsCache(
     // The refresh is throttled to once a day and never throws; when it is
     // not due it returns immediately.
     await refreshGatewayCosyVersion();
+    if (signal?.aborted) return;
 
     const headers = buildAuthHeaders(null, modelListURL, {
       userID,
@@ -862,6 +864,7 @@ export async function updateQoderModelsCache(
 
     const response = await fetch(modelListURL, {
       method: "GET",
+      signal,
       headers: {
         Accept: "application/json",
         ...headers,
@@ -925,6 +928,7 @@ export async function updateQoderModelsCache(
         ? enterprise
         : { models: previous.enterpriseModels, configs: previous.enterpriseConfigs ?? {} };
 
+    if (signal?.aborted) return;
     const cacheData: ParsedModelCache = {
       updatedAt: Date.now(),
       models: personalSection.models,
