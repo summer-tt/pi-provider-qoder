@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { ThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import { buildAuthHeaders } from "./cosy.js";
 import { refreshGatewayCosyVersion } from "./cosy-version.js";
+import { QoderHttpError } from "./protocol/errors.js";
 import { getQoderBaseUrl, getQoderModelListURL, getQoderRegionConfig, type QoderMode } from "./region.js";
 
 export const ZERO_COST = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -809,7 +810,7 @@ export function contextWindowFromCatalog(entry: QoderModelEntry): number {
 }
 
 /** Prefer the largest context option when Qoder exposes selectable contexts. */
-function withMaxContextAsDefault(entry: QoderModelEntry): QoderModelEntry {
+export function withMaxContextAsDefault(entry: QoderModelEntry): QoderModelEntry {
   const contextConfig = entry.context_config;
   if (!contextConfig || typeof contextConfig !== "object") return entry;
 
@@ -836,6 +837,97 @@ export function isCacheStale(mode: QoderMode): boolean {
   return Date.now() - data.updatedAt > 3600_000;
 }
 
+export type QoderCatalog = ReturnType<typeof buildCachedModels>;
+export class EmptyCatalogError extends Error {}
+
+export async function requestCatalog(
+  authToken: string,
+  userID: string,
+  name: string,
+  email: string,
+  mode: QoderMode,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const modelListURL = getQoderModelListURL(mode);
+
+  // Refresh the dynamic COSY identity BEFORE signing this request: the
+  // gateway gates the catalog on the client's COSY version, so a catalog
+  // request signed with a stale identity returns the reduced list, which
+  // is then cached for its full TTL and registered for the whole session.
+  // The refresh is throttled to once a day and never throws; when it is
+  // not due it returns immediately.
+  await refreshGatewayCosyVersion();
+  signal?.throwIfAborted();
+
+  const headers = buildAuthHeaders(null, modelListURL, {
+    userID,
+    authToken,
+    name,
+    email,
+  });
+
+  const response = await fetch(modelListURL, {
+    method: "GET",
+    signal,
+    headers: {
+      Accept: "application/json",
+      ...headers,
+    },
+  });
+
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new QoderHttpError("Qoder model catalog request failed", response.status);
+  }
+  return response.json();
+}
+
+function catalogSections(value: unknown, mode: QoderMode) {
+  const resData = value as {
+    chat?: QoderModelEntry[];
+    byok_enterprise?: QoderModelEntry[];
+  };
+  const chatModels = Array.isArray(resData.chat) ? resData.chat : [];
+  // Organization models are not in the chat/assistant scenes: /model/list
+  // returns them in the top-level `byok_enterprise` array (measured on an
+  // organization account, 2026-12-14), alongside an empty
+  // `byok_enterprise_multimodal`. Each entry is kept as served
+  // (`source: "organization"`, `format`, `server_scene: "byok_enterprise"`,
+  // `mode-<hex>` keys).
+  const byokEnterpriseModels = Array.isArray(resData.byok_enterprise) ? resData.byok_enterprise : [];
+
+  // Partition by source into the cache's two sections (see ParsedModelCache
+  // for why they cannot share one map): personal entries from the chat
+  // scene, organization entries wherever the catalog lists them. A
+  // same-display-name pair therefore survives in both sections instead of
+  // the chat entry evicting the organization one, and organization models
+  // stay out of the personal providers' lists.
+  const personal = buildCachedModels(
+    chatModels.filter((entry) => entry.source !== "organization"),
+    getQoderRegionConfig(mode).providerID,
+    mode,
+  );
+  const enterprise = buildCachedModels(
+    [...chatModels, ...byokEnterpriseModels].filter((entry) => entry.source === "organization"),
+    "qoder-enterprise",
+    mode,
+  );
+
+  return { personal, enterprise };
+}
+
+/** Magpie keeps one model namespace per account. Preserve personal models on mixed accounts. */
+export function parseQoderCatalog(value: unknown, mode: QoderMode): QoderCatalog {
+  const { personal, enterprise } = catalogSections(value, mode);
+  if (personal.models.length) return personal;
+  if (enterprise.models.length) return enterprise;
+  throw new EmptyCatalogError("No usable Qoder models in chat or byok_enterprise. Check the account's model access.");
+}
+
+export async function fetchQoderCatalog(...args: Parameters<typeof requestCatalog>): Promise<QoderCatalog> {
+  return parseQoderCatalog(await requestCatalog(...args), args[4]);
+}
+
 export async function updateQoderModelsCache(
   authToken: string,
   userID: string,
@@ -844,68 +936,11 @@ export async function updateQoderModelsCache(
   mode: QoderMode,
   signal?: AbortSignal,
 ): Promise<void> {
-  const modelListURL = getQoderModelListURL(mode);
   try {
-    // Refresh the dynamic COSY identity BEFORE signing this request: the
-    // gateway gates the catalog on the client's COSY version, so a catalog
-    // request signed with a stale identity returns the reduced list, which
-    // is then cached for its full TTL and registered for the whole session.
-    // The refresh is throttled to once a day and never throws; when it is
-    // not due it returns immediately.
-    await refreshGatewayCosyVersion();
-    if (signal?.aborted) return;
-
-    const headers = buildAuthHeaders(null, modelListURL, {
-      userID,
-      authToken,
-      name,
-      email,
-    });
-
-    const response = await fetch(modelListURL, {
-      method: "GET",
-      signal,
-      headers: {
-        Accept: "application/json",
-        ...headers,
-      },
-    });
-
-    if (!response.ok) {
-      return;
-    }
-
-    const resData = (await response.json()) as {
-      chat?: QoderModelEntry[];
-      byok_enterprise?: QoderModelEntry[];
-    };
-    const chatModels = Array.isArray(resData.chat) ? resData.chat : [];
-    // Organization models are not in the chat/assistant scenes: /model/list
-    // returns them in the top-level `byok_enterprise` array (measured on an
-    // organization account, 2026-12-14), alongside an empty
-    // `byok_enterprise_multimodal`. Each entry is kept as served
-    // (`source: "organization"`, `format`, `server_scene: "byok_enterprise"`,
-    // `mode-<hex>` keys).
-    const byokEnterpriseModels = Array.isArray(resData.byok_enterprise) ? resData.byok_enterprise : [];
-    if (chatModels.length === 0 && byokEnterpriseModels.length === 0) return;
-
-    // Partition by source into the cache's two sections (see ParsedModelCache
-    // for why they cannot share one map): personal entries from the chat
-    // scene, organization entries wherever the catalog lists them. A
-    // same-display-name pair therefore survives in both sections instead of
-    // the chat entry evicting the organization one, and organization models
-    // stay out of the personal providers' lists.
-    const personal = buildCachedModels(
-      chatModels.filter((entry) => entry.source !== "organization"),
-      getQoderRegionConfig(mode).providerID,
+    const { personal, enterprise } = catalogSections(
+      await requestCatalog(authToken, userID, name, email, mode, signal),
       mode,
     );
-    const enterprise = buildCachedModels(
-      [...chatModels, ...byokEnterpriseModels].filter((entry) => entry.source === "organization"),
-      "qoder-enterprise",
-      mode,
-    );
-
     if (personal.models.length === 0 && enterprise.models.length === 0) return;
 
     // A single reduced response must not wipe a populated section. Measured

@@ -103,6 +103,7 @@ export async function fetchQoderUsageForMode(
   credentials: OAuthCredentials,
   mode: QoderMode,
   signal?: AbortSignal,
+  persist?: (rotated: OAuthCredentials) => Promise<unknown>,
 ): Promise<QoderProviderUsage> {
   const region = getQoderRegionConfig(mode);
   const session = normalizeSession(credentials);
@@ -115,7 +116,8 @@ export async function fetchQoderUsageForMode(
       const renewal = refreshDeviceToken(session, mode);
       if (signal) renewal.catch(() => {});
       const rotated = signal ? await waitWithSignal(renewal, signal) : await renewal;
-      saveCredentialsToAuthFile(region.providerID, rotated);
+      if (persist) await persist(rotated);
+      else saveCredentialsToAuthFile(region.providerID, rotated);
       const nextToken = rotated.deviceToken && rotated.deviceToken !== token ? rotated.deviceToken : rotated.access;
       return fetchUsageWithToken(mode, nextToken, signal);
     }

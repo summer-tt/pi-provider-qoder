@@ -66,8 +66,11 @@ upstream, and failed tool results retain an explicit error marker. Thinking
 budgets map to effort levels, while model variants expose the levels the
 account's catalog supports. A length-limited tool response retains `max_tokens`.
 
-The catalog and request configuration are kept together in memory for each
-account; one account's refresh cannot replace another's model definitions.
+Each account has an independent in-memory catalog and request configuration.
+Magpie selects the personal catalog when it has usable entries. Otherwise it
+uses the account's organization models from `byok_enterprise` or `chat`.
+Existing names such as `qoder/DeepSeek-Flash` still work. An account with no
+usable models receives HTTP 400 with a catalog diagnostic before chat starts.
 magpie does not read or update Pi's model catalog files. PAT sign-ins and token
 refreshes expose a real user ID as `uid`; shared placeholder profile emails are
 omitted so different accounts are not merged.
@@ -77,12 +80,13 @@ Before any content is emitted, upstream failures retain their HTTP status
 classified SSE error, without a successful terminal event. Arbitrary server
 error bodies are not forwarded, and current credential values are redacted from
 public errors. Cancelling a request or its response body cancels the upstream
-stream; request cancellation also covers identity and token refresh preparation.
-Queued model rejections before output return HTTP 429 / `rate_limit_error`, with
+stream. A cancelled caller stops waiting for a shared account renewal.
+Queued requests follow the upstream scheduler. If the wait budget expires
+before output, the adapter returns HTTP 429 / `rate_limit_error`, with
 validated queue diagnostics in the error message and a `Retry-After` header in
 seconds when a wait is available. Streaming and nonstreaming requests use the
-same error contract. Ready rejections receive bounded local retries; queued
-requests do not sleep inside the adapter. After partial output, neither kind is
+same error contract. Ready rejections receive bounded local retries.
+After partial output, neither kind is
 retried locally and the error carries no queue retry hint.
 
 Pi 1.4.0-editor-completion.1 uses its configured exponential retry delay and does

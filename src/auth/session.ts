@@ -406,11 +406,11 @@ async function refreshSessionInner(
 /**
  * Renew a session, dispatching on what kind of session it is: job token,
  * device-chat token, or PAT-backed. Concurrent callers for the same
- * provider share one in-flight renewal, and a caller holding a refresh
+ * account share one in-flight renewal, and a caller holding a refresh
  * token this process already spent follows what that spend gave.
  */
 export function refreshSession(credentials: OAuthCredentials, mode: QoderMode): Promise<QoderSession> {
-  const providerID = getQoderRegionConfig(mode).providerID;
+  const providerID = JSON.stringify([mode, credentials.refresh || credentials.access]);
   const inFlight = refreshLocks.get(providerID);
   if (inFlight) return inFlight;
   // One turn can stop waiting without cancelling the renewal shared by other turns.
@@ -442,7 +442,7 @@ export function refreshDeviceToken(credentials: OAuthCredentials, mode: QoderMod
   if (session.deviceChat) {
     return refreshSession(session, mode);
   }
-  const providerID = getQoderRegionConfig(mode).providerID;
+  const providerID = JSON.stringify([mode, session.deviceRefresh || session.refresh || session.access]);
   let inFlight = deviceRefreshLocks.get(providerID);
   if (!inFlight) {
     const run = withRequestTimeout(undefined, RENEWAL_TIMEOUT_MS, async (signal, arm) => {

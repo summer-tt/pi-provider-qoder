@@ -15,13 +15,19 @@ import {
   type ToolCall,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { getCachedCredentials, resolveQoderIdentity, saveCredentialsToAuthFile } from "../auth/oauth.js";
+import {
+  getCachedCredentials,
+  type QoderCredentials,
+  resolveQoderIdentity,
+  saveCredentialsToAuthFile,
+} from "../auth/oauth.js";
 import { isLapsedAuthError, refreshSession } from "../auth/session.js";
 import {
   contextWindowFromCatalog,
   getCachedEnterpriseModelConfig,
   getCachedModelConfig,
   MAX_OUTPUT_TOKENS,
+  type QoderModelEntry,
 } from "../catalog.js";
 import { buildAuthHeaders, getMachineId } from "../cosy.js";
 import { getGatewayCosyVersion } from "../cosy-version.js";
@@ -30,6 +36,7 @@ import { getAccountChatBaseUrl, rememberChatBaseUrl, rotateChatEndpoint } from "
 import { ENTERPRISE_PROVIDER_ID } from "../enterprise/models.js";
 import { getQoderChatURL, getQoderRegionConfig, type QoderMode } from "../region.js";
 import { qoderEncodeBody } from "./encoding.js";
+import { QoderHttpError as AdapterHttpError, QoderQueuedError } from "./errors.js";
 import { QUEUE_MAX_WAIT_MS, waitForQueueSlot } from "./queue.js";
 import { SseLineDecoder } from "./sse.js";
 import { type AttemptFinishReport, reportAttemptFinish, reportSessionStart } from "./telemetry.js";
@@ -567,10 +574,20 @@ export function streamQoder(
   model: Model<Api>,
   context: Context,
   options?: SimpleStreamOptions,
+  credentials?: QoderCredentials,
+  overrides?: { modelConfig?: QoderModelEntry; stableEvents?: boolean; structuredErrors?: boolean },
 ): AssistantMessageEventStream {
   const StreamCtor = (PiAi as unknown as { AssistantMessageEventStream: new () => AssistantMessageEventStream })
     .AssistantMessageEventStream;
   const stream = new StreamCtor();
+  if (overrides?.stableEvents) {
+    const push = stream.push.bind(stream);
+    stream.push = (event) => {
+      // Preserve block identity when queued deltas outlive changes to the partial message.
+      if ("contentIndex" in event) Object.assign(event, { qoderBlock: event.partial.content[event.contentIndex] });
+      push(event);
+    };
+  }
 
   const output: AssistantMessage = {
     role: "assistant",
@@ -618,10 +635,12 @@ export function streamQoder(
       const recoveryTimeoutMs = Math.min(timeoutMs, RECOVERY_REQUEST_TIMEOUT_MS);
 
       // Resolve the identity required by the signed chat request.
-      const ident = await withRequestTimeout(caller, recoveryTimeoutMs, (signal, arm) => {
-        arm("Qoder identity lookup");
-        return resolveQoderIdentity(accessToken, model.provider, providerMode, signal);
-      });
+      const ident =
+        credentials ??
+        (await withRequestTimeout(caller, recoveryTimeoutMs, (signal, arm) => {
+          arm("Qoder identity lookup");
+          return resolveQoderIdentity(accessToken, model.provider, providerMode, signal);
+        }));
       const userID = ident.userID || "qoder-user";
       const name = ident.name || region.userNameFallback;
       const email = ident.email || region.userEmailFallback;
@@ -634,9 +653,10 @@ export function streamQoder(
       // and an organization entry can share the id, and each must resolve to
       // its own upstream key.
       const modelConfig =
-        model.provider === ENTERPRISE_PROVIDER_ID
+        overrides?.modelConfig ??
+        (model.provider === ENTERPRISE_PROVIDER_ID
           ? getCachedEnterpriseModelConfig(model.id, providerMode)
-          : getCachedModelConfig(model.id, providerMode);
+          : getCachedModelConfig(model.id, providerMode));
       if (!modelConfig?.key) {
         throw new Error(`Unknown Qoder model id: ${model.id}`);
       }
@@ -680,12 +700,13 @@ export function streamQoder(
       // The official CLI reports one ai.session event per invocation; the
       // plugin reports one per pi agent session (deduped in telemetry.ts).
       // Fire-and-forget: it never blocks or changes the turn.
-      void reportSessionStart({
-        mode: providerMode,
-        sessionID,
-        startedAtMs: turnStartedAtMs,
-        accessToken,
-      });
+      if (!credentials)
+        void reportSessionStart({
+          mode: providerMode,
+          sessionID,
+          startedAtMs: turnStartedAtMs,
+          accessToken,
+        });
 
       // Qoder's catalog exposes no per-model output cap, so we use the
       // documented upstream ceiling (MAX_OUTPUT_TOKENS = 131072, see models.ts)
@@ -1487,7 +1508,7 @@ export function streamQoder(
         // The official CLI reports a finish pair per chat POST, even for
         // attempts that end aborted. Fire-and-forget: never delays the turn.
         const finishReport = (stage: AttemptFinishReport["stage"]): void => {
-          if (!attemptPosted) return;
+          if (!attemptPosted || credentials) return;
           // Narrow the (always-set) token for the nested closure, as above.
           const chatToken = accessToken;
           if (!chatToken) return;
@@ -1526,7 +1547,7 @@ export function streamQoder(
           // stored session (auth.json); under OMP the host owns the
           // credentials in agent.db instead, so there is nothing to renew
           // from here and the original error stands.
-          if (!relogged && !sawModelOutput && e instanceof QoderHttpError && isLapsedAuthError(e)) {
+          if (!credentials && !relogged && !sawModelOutput && e instanceof QoderHttpError && isLapsedAuthError(e)) {
             const stored = getCachedCredentials("", model.provider);
             if (stored?.access) {
               try {
@@ -1574,6 +1595,8 @@ export function streamQoder(
             }
             throw e;
           }
+          if (overrides?.structuredErrors && e instanceof QoderHttpError)
+            throw new AdapterHttpError(e.message, e.status);
           if (e instanceof QoderHttpError && e.retryable) {
             const hint = e.retryAfterMs;
             if (sawModelOutput || attempt >= modelBusyRetries || (hint !== undefined && hint > modelBusyMaxWaitMs)) {
@@ -1593,8 +1616,12 @@ export function streamQoder(
           if (e.queue) {
             // Release the rejected chat body before waiting on the scheduler.
             const busy = e.queue;
+            const queueError = () =>
+              overrides?.structuredErrors
+                ? new QoderQueuedError(busy.waitMs, busy.queueCount, busy.queueType)
+                : formatQueuedBusyError(busy);
             const remainingQueueMs = QUEUE_MAX_WAIT_MS - queueWaitSpentMs;
-            if (remainingQueueMs <= 0) throw formatQueuedBusyError(busy);
+            if (remainingQueueMs <= 0) throw queueError();
             const { ready, waitedMs } = await waitForQueueSlot({
               baseUrl: chatBase,
               recordID,
@@ -1612,7 +1639,7 @@ export function streamQoder(
               maxWaitMs: remainingQueueMs,
             });
             queueWaitSpentMs += waitedMs;
-            if (!ready) throw formatQueuedBusyError(busy);
+            if (!ready) throw queueError();
           }
           const requestedWaitMs = e.retryAfterMs ?? 0;
           if (attempt >= modelBusyRetries) {
@@ -1658,6 +1685,7 @@ export function streamQoder(
         stopReason: reason,
         errorMessage: aborted ? "Aborted" : e instanceof Error ? e.message : "Qoder request failed",
       };
+      if (overrides?.structuredErrors) Object.assign(terminal, { qoderError: e });
       stream.push({ type: "error", reason, error: terminal });
       try {
         stream.end();

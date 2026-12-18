@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Api, Model, OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { interactiveLogin } from "../auth/login.js";
-import { type QoderCredentials, refreshQoderTokenForMode } from "../auth/oauth.js";
 import { credentialsFromPat, fetchUserInfo } from "../auth/pat.js";
+import { type QoderSession as QoderCredentials, refreshSession } from "../auth/session.js";
 import { fetchQoderUsageForMode } from "../auth/usage.js";
 import {
   fetchQoderCatalog,
@@ -118,10 +118,7 @@ function createPlugin(mode: QoderMode) {
       let creds = accountCredentials(await identity(auth, mode, signal), mode);
       signal?.throwIfAborted();
       if (creds.expires <= Date.now()) {
-        creds = accountCredentials(
-          await refreshQoderTokenForMode(creds, mode, true, { signal, cacheModels: false }),
-          mode,
-        );
+        creds = accountCredentials(await refreshSession(creds, mode), mode);
         signal?.throwIfAborted();
         secrets.push(creds.access, creds.refresh);
         await client.auth.set({ path: { id }, body: { ...creds, type: "oauth" } });
@@ -185,34 +182,30 @@ function createPlugin(mode: QoderMode) {
       auth: {
         provider: id,
         methods: [
-          ...(region.supportsBrowserLogin
-            ? [
-                {
-                  type: "oauth",
-                  label: "Browser OAuth",
-                  async authorize() {
-                    let show!: (value: { url: string; instructions?: string }) => void;
-                    const shown = new Promise<{ url: string; instructions?: string }>((resolve) => {
-                      show = resolve;
-                    });
-                    const result = interactiveLogin(
-                      { onPrompt: async () => "", onAuth: show } as unknown as OAuthLoginCallbacks,
-                      mode,
-                    ).then(
-                      (creds) => ({ ...accountCredentials(creds, mode), type: "success" as const }),
-                      (error: unknown) => ({
-                        type: "failed" as const,
-                        error: publicError(error).error.message,
-                      }),
-                    );
-                    const start = await Promise.race([shown, result]);
-                    if (!("url" in start))
-                      throw new Error("error" in start ? start.error : "Browser login did not start");
-                    return { ...start, method: "auto", callback: () => result };
-                  },
-                },
-              ]
-            : []),
+          {
+            type: "oauth",
+            label: "Browser OAuth",
+            async authorize() {
+              let show!: (value: { url: string; instructions?: string }) => void;
+              const shown = new Promise<{ url: string; instructions?: string }>((resolve) => {
+                show = resolve;
+              });
+              const result = interactiveLogin(
+                { onPrompt: async () => "", onAuth: show } as unknown as OAuthLoginCallbacks,
+                mode,
+              ).then(
+                (creds) => ({ ...accountCredentials(creds, mode), type: "success" as const }),
+                (error: unknown) => ({
+                  type: "failed" as const,
+                  error: publicError(error).error.message,
+                }),
+              );
+              const start = await Promise.race([shown, result]);
+              if (!("url" in start)) throw new Error("error" in start ? start.error : "Browser login did not start");
+              return { ...start, method: "auto", callback: () => result };
+            },
+          },
+
           {
             type: "api",
             label: "Personal Access Token",
@@ -237,7 +230,7 @@ function createPlugin(mode: QoderMode) {
         ],
         refresh: async (auth: OAuthCredentials) => {
           try {
-            return accountCredentials(await refreshQoderTokenForMode(auth, mode, true, { cacheModels: false }), mode);
+            return accountCredentials(await refreshSession(auth, mode), mode);
           } catch (error) {
             const safe = publicError(error);
             throw new QoderHttpError(safe.error.message, safe.status);
@@ -306,7 +299,9 @@ function createPlugin(mode: QoderMode) {
             return await withSignal(
               (async () => {
                 const creds = await credentials(getAuth, deadline, secrets);
-                const usage = await fetchQoderUsageForMode(creds, mode, deadline);
+                const usage = await fetchQoderUsageForMode(creds, mode, deadline, (updated) =>
+                  client.auth.set({ path: { id }, body: { ...accountCredentials(updated, mode), type: "oauth" } }),
+                );
                 return {
                   plan: region.usageTitle,
                   user: creds.email || creds.name || undefined,

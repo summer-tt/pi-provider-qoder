@@ -1,5 +1,6 @@
 import type { OAuthCredentials } from "@earendil-works/pi-ai";
 import { getMachineId, QODER_CLIENT_TYPE, QODER_OPENAPI_COSY_VERSION } from "../cosy.js";
+import { QoderHttpError } from "../protocol/errors.js";
 import { fetchWithSignal, readResponseText } from "../protocol/transport.js";
 import { getQoderExchangeURL, getQoderRegionConfig, getQoderUserInfoURL, type QoderMode } from "../region.js";
 import { parseJobTokenExpiry } from "./expiry.js";
@@ -140,6 +141,7 @@ export async function fetchUserInfo(
   jobToken: string,
   mode: QoderMode,
   signal?: AbortSignal,
+  strict = false,
 ): Promise<{ userID: string; email: string; name: string; organizationId: string; organizationName: string }> {
   let userID = "";
   let email = "";
@@ -183,9 +185,11 @@ export async function fetchUserInfo(
       organizationName = org.organizationName;
     } else {
       void res.body?.cancel().catch(() => {});
+      if (strict) throw new QoderHttpError("Qoder profile request failed", res.status);
     }
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (strict) throw error;
   }
   return { userID, email, name, organizationId, organizationName };
 }

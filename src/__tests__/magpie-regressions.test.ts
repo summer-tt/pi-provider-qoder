@@ -103,6 +103,7 @@ function reconstructed(events: ReturnType<typeof sse>) {
 }
 
 beforeEach(() => {
+  OAuth.clearQoderAuthMemCache();
   vi.spyOn(CosyVersion, "refreshGatewayCosyVersion").mockResolvedValue(undefined);
 });
 afterEach(() => {
@@ -112,7 +113,59 @@ afterEach(() => {
   client.auth.set.mockClear();
 });
 
+describe("magpie enterprise catalog", () => {
+  const personal = { ...auto, display_name: "DeepSeek-Flash", source: "system" };
+  const enterprise = { ...personal, key: "mode-example", source: "organization", server_scene: "byok_enterprise" };
+  it("selects the organization key only on the enterprise-only account, including a cold start", async () => {
+    const { payloads, fetchMock } = mockChat(
+      () => new Response(chunk({ content: "ok" }, "stop") + done),
+      (uid) => Response.json({ chat: uid === auth.userID ? [] : [personal], byok_enterprise: [enterprise] }),
+    );
+    const plugin = await QoderPlugin({ client });
+    for (const account of [auth, second, auth]) {
+      const loader = await plugin.auth.loader(async () => account);
+      const response = await loader.fetch(request({ model: personal.display_name, stream: true }));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("message_stop");
+    }
+    expect(payloads.map((p) => p.model_config.key)).toEqual([enterprise.key, personal.key, enterprise.key]);
+    expect(payloads[0].model_config.source).toBe("organization");
+    const posts = fetchMock.mock.calls.filter(([url]) => String(url).includes("agent_chat_generation"));
+    expect(posts.map(([, init]) => new Headers(init?.headers).get("X-Model-Source"))).toEqual([
+      "organization",
+      "system",
+      "organization",
+    ]);
+    expect(Object.keys(await plugin.provider.models({ models: {} }, { auth }))).toEqual([personal.display_name]);
+  });
+  it("returns an actionable 400 without a chat attempt when neither section has models", async () => {
+    const { fetchMock } = mockChat(
+      () => new Response(),
+      () => Response.json({ chat: [], byok_enterprise: [], byok_teams: [enterprise] }),
+    );
+    const loader = await (await QoderPlugin({ client })).auth.loader(async () => auth);
+    const response = await loader.fetch(request());
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("No usable Qoder models");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+});
+
 describe("magpie account identity regressions", () => {
+  it("keeps concurrent refreshes scoped to their own account", async () => {
+    const plugin = await QoderPlugin({ client });
+    const renew = vi.fn(async (_url, init) => {
+      const id = JSON.parse(init.body).refresh_token;
+      return Response.json({ token: `access-${id}`, refresh_token: `new-${id}`, expires_in: 3600 });
+    });
+    vi.stubGlobal("fetch", renew);
+    const [a, b] = await Promise.all([
+      plugin.auth.refresh({ ...auth, refresh: "a" }),
+      plugin.auth.refresh({ ...second, refresh: "b" }),
+    ]);
+    expect([a.access, b.access]).toEqual(["access-a", "access-b"]);
+    expect(renew).toHaveBeenCalledTimes(2);
+  });
   it.each([QoderPlugin, QoderCNPlugin])(
     "keeps two PAT accounts distinct when profiles have no email",
     async (factory) => {
@@ -498,9 +551,10 @@ describe("magpie credential cancellation and usage deadline", () => {
     expect(identitySignal?.aborted).toBe(true);
     expect(client.auth.set).not.toHaveBeenCalled();
   });
-  it("aborts refresh preparation without persisting a synthetic success", async () => {
+  it("cancels one caller while another completes the shared renewal", async () => {
     const abort = new AbortController();
     let refreshSignal: AbortSignal | undefined;
+    let finish!: (value: Response) => void;
     let started!: () => void;
     const reached = new Promise<void>((resolve) => {
       started = resolve;
@@ -510,17 +564,21 @@ describe("magpie credential cancellation and usage deadline", () => {
       vi.fn(async (_url, init) => {
         refreshSignal = init.signal;
         started();
-        return new Promise<Response>((_resolve, reject) =>
-          refreshSignal?.addEventListener("abort", () => reject(refreshSignal?.reason), { once: true }),
-        );
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
       }),
     );
-    const loader = await (await QoderPlugin({ client })).auth.loader(async () => ({ ...auth, expires: 0 }));
+    const plugin = await QoderPlugin({ client });
+    const loader = await plugin.auth.loader(async () => ({ ...auth, expires: 0 }));
     const result = loader.fetch(request({}, abort.signal));
     await reached;
+    const shared = plugin.auth.refresh(auth);
     abort.abort();
     expect((await result).status).toBe(499);
-    expect(refreshSignal?.aborted).toBe(true);
+    expect(refreshSignal?.aborted).toBe(false);
+    finish(Response.json({ token: "renewed", refresh_token: "next", expires_in: 3600 }));
+    expect((await shared).access).toBe("renewed");
     expect(client.auth.set).not.toHaveBeenCalled();
   });
   it("applies the usage deadline before credential preparation starts", async () => {

@@ -1,3 +1,5 @@
+import { SignInGone } from "../auth/session.js";
+import { EmptyCatalogError } from "../catalog.js";
 import { QoderHttpError, QoderQueuedError } from "../protocol/errors.js";
 import { QoderDailyChatLimitError } from "../protocol/stream.js";
 
@@ -6,17 +8,19 @@ export class MessagesInputError extends Error {}
 export function publicError(error: unknown, secrets: string[] = [], statusOverride?: number) {
   const requestedStatus =
     statusOverride ??
-    (error instanceof QoderDailyChatLimitError
-      ? 403
-      : error instanceof QoderHttpError
-        ? error.status
-        : error instanceof MessagesInputError
-          ? 400
-          : error instanceof DOMException && error.name === "AbortError"
-            ? 499
-            : error instanceof DOMException && error.name === "TimeoutError"
-              ? 504
-              : 502);
+    (error instanceof SignInGone
+      ? 401
+      : error instanceof QoderDailyChatLimitError
+        ? 403
+        : error instanceof QoderHttpError
+          ? error.status
+          : error instanceof MessagesInputError || error instanceof EmptyCatalogError
+            ? 400
+            : error instanceof DOMException && error.name === "AbortError"
+              ? 499
+              : error instanceof DOMException && error.name === "TimeoutError"
+                ? 504
+                : 502);
   const status =
     Number.isInteger(Number(requestedStatus)) && Number(requestedStatus) >= 400 && Number(requestedStatus) <= 599
       ? Number(requestedStatus)
@@ -45,7 +49,7 @@ export function publicError(error: unknown, secrets: string[] = [], statusOverri
             ? "Qoder request cancelled"
             : `Qoder request failed (${status})`;
   if (error instanceof QoderQueuedError) message = error.message;
-  else if (error instanceof MessagesInputError) message = error.message;
+  else if (error instanceof MessagesInputError || error instanceof EmptyCatalogError) message = error.message;
   else if (error instanceof Error && /^Invalid or incomplete tool-call JSON \(characters=\d+\)$/.test(error.message))
     message = error.message;
   for (const secret of secrets.filter(Boolean).sort((a, b) => b.length - a.length))
