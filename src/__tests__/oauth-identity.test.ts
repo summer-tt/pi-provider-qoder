@@ -71,7 +71,7 @@ describe("oauth token identity", () => {
         throw new Error("Unexpected synthetic chat route");
       }),
     );
-    const model = { id: "Lite", api: "qoder-api" as Api, provider: "qoder" } as Model<Api>;
+    const model = { id: "Fast", api: "qoder-api" as Api, provider: "qoder" } as Model<Api>;
     const context: Context = {
       systemPrompt: "test",
       messages: [{ role: "user", content: "hi", timestamp: 0 }],

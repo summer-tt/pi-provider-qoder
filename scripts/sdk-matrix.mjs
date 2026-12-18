@@ -20,8 +20,8 @@
  *   node scripts/sdk-matrix.mjs 1.5.1           # explicit versions, in the given order
  *   PI_SDK_VERSIONS=1.4.0,1.5.2 node scripts/sdk-matrix.mjs
  *
- * The default order is ascending, so the tree is left at 1.5.2 — the version
- * package-lock.json resolves. `npm ci` restores that baseline at any time.
+ * The default order is ascending, so the tree is left at 1.5.2.
+ * `npm ci` restores the upstream development baseline.
  */
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";

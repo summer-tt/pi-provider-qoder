@@ -35,7 +35,8 @@ const credentials = {
 // every run, and parallel test files would otherwise race on it (and pollute
 // the user's own cache).
 const originalCachePath = process.env.QODER_ENDPOINTS_CACHE_PATH;
-process.env.QODER_ENDPOINTS_CACHE_PATH = join(mkdtempSync(join(tmpdir(), "qoder-endpoints-test-")), "cache.json");
+const cachePath = join(mkdtempSync(join(tmpdir(), "qoder-endpoints-test-")), "cache.json");
+process.env.QODER_ENDPOINTS_CACHE_PATH = cachePath;
 
 afterAll(() => {
   if (originalCachePath === undefined) delete process.env.QODER_ENDPOINTS_CACHE_PATH;
@@ -166,7 +167,7 @@ describe("discovery cancellation and account isolation", () => {
     const pending = new Promise<never>(() => {});
     const fetchMock = vi
       .fn()
-      .mockReturnValue(stage === "fetch" ? pending : Promise.resolve({ ok: true, text: () => pending }));
+      .mockReturnValue(stage === "fetch" ? pending : Promise.resolve(new Response(new ReadableStream())));
     vi.stubGlobal("fetch", fetchMock);
     const result = fetchQoderRegionEndpoints("global", credentials);
     await vi.advanceTimersByTimeAsync(DISCOVERY_TIMEOUT_MS);
@@ -185,15 +186,7 @@ describe("discovery cancellation and account isolation", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
-        stage === "fetch"
-          ? pending
-          : Promise.resolve({
-              ok: true,
-              text: () => {
-                enteredBody();
-                return pending;
-              },
-            }),
+        stage === "fetch" ? pending : Promise.resolve(new Response(new ReadableStream({ pull: enteredBody }))),
       ),
     );
     const attempted = new Set<string>();
@@ -223,7 +216,7 @@ describe("discovery cancellation and account isolation", () => {
     expect(getAccountChatBaseUrl("global", credentials)).toBe("https://a.example/");
     expect(getCachedChatBaseUrl("global", other)).toBe("https://b.example/");
     expect(getCachedChatBaseUrl("cn", credentials)).toBe("https://cn.example/");
-    const disk = readFileSync(process.env.QODER_ENDPOINTS_CACHE_PATH!, "utf8");
+    const disk = readFileSync(cachePath, "utf8");
     expect(disk).not.toContain(credentials.authToken);
     expect(disk).not.toContain(other.authToken);
     expect(disk).not.toContain(credentials.userID);
@@ -231,7 +224,7 @@ describe("discovery cancellation and account isolation", () => {
 
   it("does not assign a legacy region-only cache to a new account", () => {
     writeFileSync(
-      process.env.QODER_ENDPOINTS_CACHE_PATH!,
+      cachePath,
       JSON.stringify({
         version: 1,
         modes: { global: { chatBaseUrl: "https://legacy.example/", updatedAt: Date.now() } },
@@ -245,7 +238,7 @@ describe("discovery cancellation and account isolation", () => {
     const second = { userID: "qoder-user", authToken: "legacy-second-secret" };
     rememberChatBaseUrl("global", first, "https://first.example/");
     expect(getAccountChatBaseUrl("global", second)).toBe("https://api3.qoder.sh/");
-    expect(readFileSync(process.env.QODER_ENDPOINTS_CACHE_PATH!, "utf8")).not.toContain(first.authToken);
+    expect(readFileSync(cachePath, "utf8")).not.toContain(first.authToken);
   });
 
   it("retains this account's cached route after discovery fails", async () => {

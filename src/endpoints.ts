@@ -5,11 +5,7 @@ import { dirname, join } from "node:path";
 import { buildAuthHeaders } from "./cosy.js";
 import { qoderDecodeBody } from "./protocol/encoding.js";
 import { fetchWithSignal, readResponseText } from "./protocol/transport.js";
-import {
-  getQoderBaseUrl,
-  getQoderRegionConfig,
-  type QoderMode,
-} from "./region.js";
+import { getQoderBaseUrl, getQoderRegionConfig, type QoderMode } from "./region.js";
 
 /**
  * Qoder publishes its node map per account at `region/endpoints`. The response

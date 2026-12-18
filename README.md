@@ -237,12 +237,8 @@ and `prepublishOnly` fails when the two drift.
 
 ## Development
 
-Supported hosts are Pi `>=1.4.0 <1.6.0` (1.4.x and 1.5.x); the devDependency
-`@earendil-works` SDK trio is constrained to the same range, and
-`package-lock.json` pins it to the newest tested baseline. CI does not rely on
-that drift alone: the `sdk-matrix` job reinstalls the trio at the pinned
-oldest (1.4.0) and newest (1.5.2) baselines and runs typecheck + tests on
-each. Locally:
+Development uses the upstream Pi SDK lockfile. The `sdk-matrix` job also runs
+type checks and tests against the deployed Pi SDK baselines 1.4.0 and 1.5.2.
 
 ```bash
 npm run check       # typecheck (tsc --noEmit)
